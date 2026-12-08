@@ -6,6 +6,8 @@ use App\Models\Pegawai;
 use App\Models\KgbPengurusan;
 use App\Models\KgbLog;
 use App\Models\RefGajiPokok;
+use App\Models\User;
+use App\Notifications\KgbVerificationNotification;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -82,10 +84,11 @@ class CheckKgbBulanan extends Command
         $successCount = 0;
         $skipCount = 0;
         $errorCount = 0;
+        $createdPegawais = collect();
 
         foreach ($pegawais as $pegawai) {
             try {
-                DB::transaction(function () use ($pegawai, $bulanTarget, &$successCount, &$skipCount, &$errorCount) {
+                $pengurusan = DB::transaction(function () use ($pegawai, $bulanTarget, &$skipCount, &$errorCount) {
 
                     // Cek duplikasi
                     $existing = KgbPengurusan::where('pegawai_id', $pegawai->id)
@@ -162,6 +165,7 @@ class CheckKgbBulanan extends Command
                         'sk_pangkat_masa_kerja' => $masaKerjaGolongan,
 
                         'status' => 'pending',
+                        'tahap_verifikasi' => 'operator',
                         'tanggal_pengajuan' => Carbon::now(),
                     ]);
 
@@ -178,8 +182,7 @@ class CheckKgbBulanan extends Command
                         'waktu' => Carbon::now()
                     ]);
 
-                    $this->info("   ✓ Pengurusan dibuat untuk {$pegawai->fullname}");
-                    $successCount++;
+                    return $pengurusan;
                 });
             } catch (\Exception $e) {
                 $this->error("   ❌ Error untuk {$pegawai->fullname}: " . $e->getMessage());
@@ -188,6 +191,14 @@ class CheckKgbBulanan extends Command
                     'error' => $e->getMessage(),
                     'trace' => $e->getTraceAsString()
                 ]);
+                continue;
+            }
+
+            if ($pengurusan) {
+                $successCount++;
+                $createdPegawais->push($pegawai);
+                $this->info("   ✓ Pengurusan dibuat untuk {$pegawai->fullname}");
+                $this->kirimNotifikasiPegawai($pegawai, $pengurusan);
             }
         }
 
@@ -204,7 +215,7 @@ class CheckKgbBulanan extends Command
         // ============ 6. NOTIFIKASI WHATSAPP ============
         if ($successCount > 0) {
             $this->info('📧 Mengirim notifikasi ke operator...');
-            $this->kirimNotifikasiWhatsApp($pegawais, $bulanTarget, $successCount);
+            $this->kirimNotifikasiWhatsApp($createdPegawais, $bulanTarget, $successCount);
         }
 
         // ============ 7. LOG ============
@@ -224,6 +235,45 @@ class CheckKgbBulanan extends Command
     // ============================================================
     // HELPER FUNCTIONS
     // ============================================================
+
+    protected function kirimNotifikasiPegawai(Pegawai $pegawai, KgbPengurusan $pengurusan): void
+    {
+        $message = "Pemberitahuan Kenaikan Gaji Berkala (KGB) - Morin App\n\n";
+        $message .= "Sistem Morin mendeteksi bahwasanya kamu sudah memenuhi masa periode untuk KGB. "
+            . "silahkan hubungi tim administrasi keuangan mengenai hal ini. Terima Kasih\n\n";
+        $message .= "Morin - Always Reminder";
+
+        if (empty($pegawai->no_hp)) {
+            Log::channel('kgb')->warning('Nomor WhatsApp pegawai KGB tidak tersedia.', [
+                'pegawai_id' => $pegawai->id,
+                'nip' => $pegawai->nip,
+            ]);
+        } else {
+            dispatch(new \App\Jobs\SendNotification([
+                'message' => $message,
+                'no_hp' => $pegawai->no_hp,
+                'id' => null,
+            ]));
+        }
+
+        $user = User::where('nip', $pegawai->nip)->first();
+        if (!$user) {
+            Log::channel('kgb')->warning('Akun aplikasi pegawai KGB tidak ditemukan.', [
+                'kgb_id' => $pengurusan->id,
+                'nip' => $pegawai->nip,
+            ]);
+
+            return;
+        }
+
+        $user->notify(new KgbVerificationNotification(
+            (int) $pengurusan->id,
+            $pegawai->fullname,
+            $pegawai->nip,
+            null,
+            $message
+        ));
+    }
 
     /**
      * Hitung selisih masa kerja dalam format "X Tahun Y Bulan"

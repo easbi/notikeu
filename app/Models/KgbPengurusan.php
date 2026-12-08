@@ -19,7 +19,7 @@ class KgbPengurusan extends Model
         'sk_pangkat_nomor', 'sk_pangkat_tanggal', 'sk_pangkat_pejabat',
         'sk_pangkat_tmt_gaji', 'sk_pangkat_masa_kerja',
         'nomor_sk', 'tanggal_sk', 'pejabat_penetap', 'nip_pejabat',
-        'status', 'keterangan',
+        'status', 'tahap_verifikasi', 'keterangan',
         'tanggal_pengajuan', 'tanggal_selesai', 'diproses_oleh'
     ];
 

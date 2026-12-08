@@ -44,6 +44,14 @@
             <!-- Right navbar links -->
             <ul class="navbar-nav ml-auto">
                 <li class="nav-item">
+                    <a class="nav-link" href="{{ route('notifications.index') }}" title="Notifikasi">
+                        <i class="far fa-bell"></i>
+                        @if (Auth::user()->unreadNotifications->count() > 0)
+                            <span class="badge badge-danger navbar-badge">{{ Auth::user()->unreadNotifications->count() }}</span>
+                        @endif
+                    </a>
+                </li>
+                <li class="nav-item">
                     <a class="nav-link" data-widget="fullscreen" href="#" role="button">
                         <i class="fas fa-expand-arrows-alt"></i>
                     </a>

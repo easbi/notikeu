@@ -133,7 +133,7 @@
                                     </tr>
                                 </table>
 
-                                @if ($pengurusan->status == 'selesai' && $pengurusan->nomor_sk)
+                                @if ($canCancelProses && $pengurusan->nomor_sk)
                                     <div class="mt-3">
                                         <a href="{{ route('kgb.word', $pengurusan->id) }}" class="btn btn-primary"
                                             target="_blank">
@@ -204,9 +204,9 @@
                         <a href="{{ route('kgb.index') }}" class="btn btn-secondary">
                             <i class="fas fa-arrow-left"></i> Kembali
                         </a>
-                        @if ($pengurusan->status == 'pending')
+                        @if ($canEditVerification)
                             <a href="{{ route('kgb.proses-form', $pengurusan->id) }}" class="btn btn-success">
-                                <i class="fas fa-edit"></i> Proses KGB
+                                <i class="fas fa-check"></i> Verifikasi
                             </a>
                         @endif
                     </div>

@@ -85,7 +85,21 @@
             {{-- ============ ON GOING ============ --}}
             <div class="card">
                 <div class="card-header bg-primary text-white">
-                    <h5 class="mb-0"><i class="fas fa-spinner"></i> On Going</h5>
+                    <h5 class="mb-0">
+                        <i class="fas fa-spinner"></i>
+                        @if ($verifierStage)
+                            @php
+                                $stageLabels = [
+                                    'operator' => 'Operator',
+                                    'kasubag_umum' => 'Kasubag Umum',
+                                    'kepala_kantor' => 'Kepala Kantor',
+                                ];
+                            @endphp
+                            Menunggu Verifikasi {{ $stageLabels[$verifierStage] }}
+                        @else
+                            Pengajuan KGB
+                        @endif
+                    </h5>
                 </div>
                 <div class="card-body">
                     @if($onGoing->count() > 0)
@@ -119,10 +133,14 @@
                                             <a href="{{ route('kgb.show', $item->id) }}" class="btn btn-sm btn-info">
                                                 <i class="fas fa-eye"></i>
                                             </a>
-                                            @if($item->status == 'pending')
-                                            <a href="{{ route('kgb.proses-form', $item->id) }}" class="btn btn-sm btn-success">
-                                                <i class="fas fa-edit"></i> Proses
-                                            </a>
+                                            @if($item->tahap_verifikasi == 'operator')
+                                                <a href="{{ route('kgb.proses-form', $item->id) }}" class="btn btn-sm btn-success">
+                                                    <i class="fas fa-check"></i> Verifikasi
+                                                </a>
+                                            @else
+                                                <a href="{{ route('kgb.proses-form', $item->id) }}" class="btn btn-sm btn-success">
+                                                    <i class="fas fa-check"></i> Verifikasi
+                                                </a>
                                             @endif
                                         </td>
                                     </tr>
@@ -140,11 +158,11 @@
 
             {{-- ============ RIWAYAT ============ --}}
             <div class="card">
-                <div class="card-header bg-secondary text-white">
-                    <h5 class="mb-0"><i class="fas fa-history"></i> Riwayat</h5>
-                </div>
-                <div class="card-body">
-                    @if($riwayat->count() > 0)
+                @if($riwayat->count() > 0)
+                    <div class="card-header bg-secondary text-white">
+                        <h5 class="mb-0"><i class="fas fa-history"></i> Riwayat</h5>
+                    </div>
+                    <div class="card-body">
                         <div class="table-responsive">
                             <table class="table table-sm table-hover">
                                 <thead>
@@ -187,10 +205,8 @@
                                 </tbody>
                             </table>
                         </div>
-                    @else
-                        <p class="text-center text-muted">Belum ada riwayat</p>
-                    @endif
-                </div>
+                    </div>
+                @endif
             </div>
         </div>
     </div>

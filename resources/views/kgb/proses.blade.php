@@ -6,13 +6,51 @@
         $pejabatId2 = \App\Models\Pegawai::find(2);
         $namaPejabat = $pejabatId2 ? $pejabatId2->fullname : 'Kepala Badan Pusat Statistik Kota Padang Panjang';
         $nipPejabat = $pejabatId2 ? $pejabatId2->nip : '';
+
+        $formValues = [
+            'gaji_pokok_lama' => $pengurusan->gaji_pokok_lama ?? $gaji_lama,
+            'gaji_pokok_baru' => $pengurusan->gaji_pokok_baru ?? $gaji_baru,
+            'masa_kerja_golongan' => $pengurusan->masa_kerja_golongan ?? $masa_kerja_golongan,
+            'masa_kerja_kgb' => $pengurusan->masa_kerja_kgb ?? $masa_kerja_kgb,
+            'dasar_peraturan' => $pengurusan->dasar_peraturan ?? 'PP 5/2024',
+            'tmt_gaji_baru' => $pengurusan->tmt_gaji_baru
+                ? $pengurusan->tmt_gaji_baru->format('Y-m-d')
+                : $pengurusan->tmt_kgb_baru->format('Y-m-d'),
+            'nomor_sk' => $pengurusan->nomor_sk ?? $nomor_sk_saran,
+            'tanggal_sk' => $pengurusan->tanggal_sk
+                ? $pengurusan->tanggal_sk->format('Y-m-d')
+                : date('Y-m-d'),
+            'pejabat_penetap' => $pengurusan->pejabat_penetap ?? $namaPejabat,
+            'nip_pejabat' => $pengurusan->nip_pejabat ?? $nipPejabat,
+            'sk_pangkat_nomor' => $pengurusan->sk_pangkat_nomor ?? ($sk_terakhir['nomor'] ?? '-'),
+            'sk_pangkat_tanggal' => $pengurusan->sk_pangkat_tanggal
+                ? $pengurusan->sk_pangkat_tanggal->format('Y-m-d')
+                : ($sk_terakhir['tanggal']
+                    ? \Carbon\Carbon::parse($sk_terakhir['tanggal'])->format('Y-m-d')
+                    : ''),
+            'sk_pangkat_pejabat' => $pengurusan->sk_pangkat_pejabat
+                ?? ($sk_terakhir['pejabat'] ?? 'Kepala Instansi'),
+            'sk_pangkat_tmt_gaji' => $pengurusan->sk_pangkat_tmt_gaji
+                ? $pengurusan->sk_pangkat_tmt_gaji->format('Y-m-d')
+                : ($sk_terakhir['tmt']
+                    ? \Carbon\Carbon::parse($sk_terakhir['tmt'])->format('Y-m-d')
+                    : ''),
+            'sk_pangkat_masa_kerja' => $pengurusan->sk_pangkat_masa_kerja ?? $masa_kerja_golongan,
+        ];
+
+        if (!$readOnly) {
+            foreach ($formValues as $field => $value) {
+                $formValues[$field] = old($field, $value);
+            }
+        }
     @endphp
     <div class="content-wrapper">
         <div class="content-header">
             <div class="container-fluid">
                 <div class="row mb-2">
                     <div class="col-sm-6">
-                        <h1 class="m-0"><i class="fas fa-edit"></i> Proses Kenaikan Gaji Berkala</h1>
+                <h1 class="m-0"><i class="fas fa-edit"></i>
+                    {{ $readOnly ? 'Verifikasi Kenaikan Gaji Berkala' : 'Proses Kenaikan Gaji Berkala' }}</h1>
                     </div>
                     <div class="col-sm-6">
                         <ol class="breadcrumb float-sm-right">
@@ -27,8 +65,10 @@
 
         <div class="content">
             <div class="container-fluid">
-                <form action="{{ route('kgb.proses', $pengurusan->id) }}" method="POST">
-                    @csrf
+                @if (!$readOnly)
+                    <form action="{{ route('kgb.proses', $pengurusan->id) }}" method="POST">
+                        @csrf
+                @endif
 
                     {{-- ============ DATA PEGAWAI ============ --}}
                     <div class="card">
@@ -96,7 +136,8 @@
                                     <div class="form-group">
                                         <label>Gaji Pokok Lama <span class="text-danger">*</span></label>
                                         <input type="number" name="gaji_pokok_lama" class="form-control"
-                                            value="{{ old('gaji_pokok_lama', $gaji_lama) }}" required>
+                                            value="{{ $formValues['gaji_pokok_lama'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                         <small class="text-muted">Dari database: Rp {{ number_format($gaji_lama, 0, ',', '.') }}</small>
                                     </div>
                                 </div>
@@ -104,7 +145,8 @@
                                     <div class="form-group">
                                         <label>Gaji Pokok Baru <span class="text-danger">*</span></label>
                                         <input type="number" name="gaji_pokok_baru" class="form-control"
-                                            value="{{ old('gaji_pokok_baru', $gaji_baru) }}" required>
+                                            value="{{ $formValues['gaji_pokok_baru'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                         <small class="text-muted">Dari tabel referensi: Rp {{ number_format($gaji_baru, 0, ',', '.') }}</small>
                                     </div>
                                 </div>
@@ -114,7 +156,8 @@
                                     <div class="form-group">
                                         <label>Masa Kerja Golongan Pada tanggal tersebut <span class="text-danger">*</span></label>
                                         <input type="text" name="masa_kerja_golongan" class="form-control"
-                                            value="{{ old('masa_kerja_golongan', $masa_kerja_golongan ?? '') }}" required>
+                                            value="{{ $formValues['masa_kerja_golongan'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                         <small class="text-muted">Sesuai aturan segaris & MKG awal</small>
                                     </div>
                                 </div>
@@ -122,7 +165,8 @@
                                     <div class="form-group">
                                         <label>Masa Kerja KGB <span class="text-danger">*</span></label>
                                         <input type="text" name="masa_kerja_kgb" class="form-control"
-                                            value="{{ old('masa_kerja_kgb', $masa_kerja_kgb ?? '') }}" required>
+                                            value="{{ $formValues['masa_kerja_kgb'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                         <small class="text-muted">MKS disesuaikan dengan aturan segaris</small>
                                     </div>
                                 </div>
@@ -132,14 +176,16 @@
                                     <div class="form-group">
                                         <label>Dasar Peraturan <span class="text-danger">*</span></label>
                                         <input type="text" name="dasar_peraturan" class="form-control"
-                                            value="{{ old('dasar_peraturan', 'PP 5/2024') }}" required>
+                                            value="{{ $formValues['dasar_peraturan'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
                                 <div class="col-md-6">
                                     <div class="form-group">
                                         <label>TMT Gaji Baru <span class="text-danger">*</span></label>
                                         <input type="date" name="tmt_gaji_baru" class="form-control"
-                                            value="{{ old('tmt_gaji_baru', $pengurusan->tmt_kgb_baru->format('Y-m-d')) }}" required>
+                                            value="{{ $formValues['tmt_gaji_baru'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
                             </div>
@@ -157,7 +203,8 @@
                                     <div class="form-group">
                                         <label>Nomor SK <span class="text-danger">*</span></label>
                                         <input type="text" name="nomor_sk" class="form-control"
-                                            value="{{ old('nomor_sk', $nomor_sk_saran) }}" required>
+                                            value="{{ $formValues['nomor_sk'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                         <small class="text-muted">Saran: {{ $nomor_sk_saran }}</small>
                                     </div>
                                 </div>
@@ -165,14 +212,16 @@
                                     <div class="form-group">
                                         <label>Tanggal SK <span class="text-danger">*</span></label>
                                         <input type="date" name="tanggal_sk" class="form-control"
-                                            value="{{ old('tanggal_sk', date('Y-m-d')) }}" required>
+                                            value="{{ $formValues['tanggal_sk'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
                                 <div class="col-md-4">
                                     <div class="form-group">
                                         <label>Pejabat Penetap <span class="text-danger">*</span></label>
                                         <input type="text" name="pejabat_penetap" class="form-control"
-                                            value="{{ old('pejabat_penetap', $namaPejabat ?? 'Kepala Badan Pusat Statistik') }}" required>
+                                            value="{{ $formValues['pejabat_penetap'] }}" required
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
                             </div>
@@ -181,7 +230,8 @@
                                     <div class="form-group">
                                         <label>NIP Pejabat</label>
                                         <input type="text" name="nip_pejabat" class="form-control"
-                                            value="{{ old('nip_pejabat', $nipPejabat ?? '') }}" placeholder="NIP Pejabat">
+                                            value="{{ $formValues['nip_pejabat'] }}" placeholder="NIP Pejabat"
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
 
@@ -190,7 +240,8 @@
                                     <div class="form-group">
                                         <label>SK Pangkat / KGB Terakhir (Nomor)</label>
                                         <input type="text" name="sk_pangkat_nomor" class="form-control"
-                                            value="{{ old('sk_pangkat_nomor', $sk_terakhir['nomor'] ?? '-') }}">
+                                            value="{{ $formValues['sk_pangkat_nomor'] }}"
+                                            @if ($readOnly) disabled @endif>
                                         <small class="text-muted">Otomatis dari SK terbaru</small>
                                     </div>
                                 </div>
@@ -198,7 +249,8 @@
                                     <div class="form-group">
                                         <label>SK Pangkat / KGB Terakhir (Tanggal)</label>
                                         <input type="date" name="sk_pangkat_tanggal" class="form-control"
-                                            value="{{ old('sk_pangkat_tanggal', $sk_terakhir['tanggal'] ? \Carbon\Carbon::parse($sk_terakhir['tanggal'])->format('Y-m-d') : '') }}">
+                                            value="{{ $formValues['sk_pangkat_tanggal'] }}"
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
                             </div>
@@ -207,21 +259,24 @@
                                     <div class="form-group">
                                         <label>Pejabat SK Terakhir</label>
                                         <input type="text" name="sk_pangkat_pejabat" class="form-control"
-                                            value="{{ old('sk_pangkat_pejabat', $sk_terakhir['pejabat'] ?? 'Kepala Instansi') }}">
+                                            value="{{ $formValues['sk_pangkat_pejabat'] }}"
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
                                 <div class="col-md-4">
                                     <div class="form-group">
                                         <label>TMT Gaji SK Terakhir</label>
                                         <input type="date" name="sk_pangkat_tmt_gaji" class="form-control"
-                                            value="{{ old('sk_pangkat_tmt_gaji', $sk_terakhir['tmt'] ? \Carbon\Carbon::parse($sk_terakhir['tmt'])->format('Y-m-d') : '') }}">
+                                            value="{{ $formValues['sk_pangkat_tmt_gaji'] }}"
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
                                 <div class="col-md-4">
                                     <div class="form-group">
                                         <label>Masa Kerja Golongan (SK Terakhir)</label>
                                         <input type="text" name="sk_pangkat_masa_kerja" class="form-control"
-                                            value="{{ old('sk_pangkat_masa_kerja', $masa_kerja_golongan ?? '') }}">
+                                            value="{{ $formValues['sk_pangkat_masa_kerja'] }}"
+                                            @if ($readOnly) disabled @endif>
                                     </div>
                                 </div>
                             </div>
@@ -231,15 +286,48 @@
                     {{-- ============ TOMBOL ============ --}}
                     <div class="row mt-3">
                         <div class="col-md-12">
-                            <a href="{{ route('kgb.index') }}" class="btn btn-secondary">
-                                <i class="fas fa-arrow-left"></i> Batal
-                            </a>
-                            <button type="submit" class="btn btn-success float-right">
-                                <i class="fas fa-file-word"></i> Generate SK KGB
-                            </button>
+                            @if (!$readOnly)
+                                <a href="{{ route('kgb.index') }}" class="btn btn-secondary">
+                                    <i class="fas fa-arrow-left"></i> Batal
+                                </a>
+                                <button type="submit" class="btn btn-success float-right">
+                                    <i class="fas fa-check"></i> Verifikasi
+                                </button>
+                            @endif
                         </div>
                     </div>
-                </form>
+                @if (!$readOnly)
+                    </form>
+                @else
+                    <div class="row">
+                        <div class="col-md-12">
+                            <a href="{{ route('kgb.index') }}" class="btn btn-secondary">
+                                <i class="fas fa-arrow-left"></i> Kembali
+                            </a>
+                            <form action="{{ route('kgb.verifikasi', $pengurusan->id) }}" method="POST" class="d-inline">
+                                @csrf
+                                <button type="submit" class="btn btn-success">
+                                    <i class="fas fa-check"></i> Verifikasi Disetujui
+                                </button>
+                            </form>
+                            <form action="{{ route('kgb.kembalikan-ke-operator', $pengurusan->id) }}" method="POST"
+                                class="d-inline">
+                                @csrf
+                                <div class="form-group mt-3">
+                                    <label for="alasan-pengembalian">Alasan pengembalian ke Operator</label>
+                                    <textarea id="alasan-pengembalian" name="alasan" class="form-control" rows="2"
+                                        maxlength="1000" required>{{ old('alasan') }}</textarea>
+                                    @error('alasan')
+                                        <span class="text-danger">{{ $message }}</span>
+                                    @enderror
+                                </div>
+                                <button type="submit" class="btn btn-warning">
+                                    <i class="fas fa-undo"></i> Kembalikan ke Operator
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                @endif
             </div>
         </div>
     </div>

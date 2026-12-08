@@ -6,6 +6,7 @@ use App\Http\Controllers\RefpembayaranController;
 use App\Http\Controllers\PegawaiController;
 use App\Http\Controllers\KgbPengurusanController;
 use App\Http\Controllers\KgbDashboardController;
+use App\Http\Controllers\NotificationController;
 use Laravel\Fortify\Http\Controllers\AuthenticatedSessionController;
 
 /*
@@ -16,6 +17,10 @@ use Laravel\Fortify\Http\Controllers\AuthenticatedSessionController;
 
 Route::get('/', [PembayaranController::class, 'index']);
 Route::get('/logout', [AuthenticatedSessionController::class, 'destroy']);
+Route::middleware(['auth'])->group(function () {
+    Route::get('/notifications', [NotificationController::class, 'index'])->name('notifications.index');
+    Route::post('/notifications/{id}/read', [NotificationController::class, 'markRead'])->name('notifications.read');
+});
 
 // ============ PEMBAYARAN ============
 Route::get('pembayaran/sendwa', [PembayaranController::class, 'sendwa'])->name('pembayaran.sendwa');
@@ -57,6 +62,9 @@ Route::prefix('kgb')->middleware(['auth'])->group(function () {
     Route::get('/{id}', [KgbPengurusanController::class, 'show'])->name('kgb.show');
     Route::get('/{id}/proses', [KgbPengurusanController::class, 'prosesForm'])->name('kgb.proses-form');
     Route::post('/{id}/proses', [KgbPengurusanController::class, 'proses'])->name('kgb.proses');
+    Route::post('/{id}/verifikasi', [KgbPengurusanController::class, 'verifikasi'])->name('kgb.verifikasi');
+    Route::post('/{id}/kembalikan-ke-operator', [KgbPengurusanController::class, 'kembalikanKeOperator'])
+        ->name('kgb.kembalikan-ke-operator');
     Route::get('/{id}/word', [KgbPengurusanController::class, 'generateWord'])->name('kgb.word');
     Route::get('/{id}/preview', [KgbPengurusanController::class, 'preview'])->name('kgb.preview');
     Route::post('/{id}/batal', [KgbPengurusanController::class, 'batal'])->name('kgb.batal');

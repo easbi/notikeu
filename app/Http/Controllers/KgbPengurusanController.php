@@ -8,14 +8,25 @@ use App\Models\KgbRiwayatGaji;
 use App\Models\KgbRiwayatPangkat;
 use App\Models\KgbLog;
 use App\Models\RefGajiPokok;
+use App\Models\User;
+use App\Notifications\KgbVerificationNotification;
+use App\Jobs\SendNotification;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Lang;
+use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use PhpOffice\PhpWord\TemplateProcessor;
 
 class KgbPengurusanController extends Controller
 {
+    private const VERIFICATION_STAGES = [
+        'operator' => 2,
+        'kasubag_umum' => 14,
+        'kepala_kantor' => 1,
+    ];
+
     public function __construct()
     {
         $this->middleware('auth');
@@ -26,25 +37,20 @@ class KgbPengurusanController extends Controller
      */
     public function index()
     {
-        $user = Auth::user();
-        $pegawaiUser = Pegawai::where('nip', $user->nip)->first();
+        $pegawaiUser = $this->authenticatedPegawai();
+        $verifierStage = $pegawaiUser ? $this->verificationStageFor($pegawaiUser) : null;
 
-        $isOperator = $pegawaiUser && in_array($pegawaiUser->id, [1, 2, 4, 15]);
-
-        if ($isOperator) {
+        if ($verifierStage) {
             $onGoing = KgbPengurusan::onGoing()
+                ->where('tahap_verifikasi', $verifierStage)
                 ->with(['pegawai', 'diprosesOleh'])
                 ->orderBy('created_at', 'desc')
                 ->get();
 
-            $riwayat = KgbPengurusan::selesai()
-                ->with(['pegawai', 'diprosesOleh'])
-                ->orderBy('tanggal_selesai', 'desc')
-                ->limit(20)
-                ->get();
+            $riwayat = collect([]);
 
             $stats = [
-                'total_ongoing' => KgbPengurusan::onGoing()->count(),
+                'total_ongoing' => $onGoing->count(),
                 'total_selesai' => KgbPengurusan::selesai()->count(),
                 'total_pegawai' => Pegawai::where('status_aktif', true)->count(),
                 'total_bulan_ini' => KgbPengurusan::whereMonth('created_at', Carbon::now()->month)
@@ -68,7 +74,7 @@ class KgbPengurusanController extends Controller
             ];
         }
 
-        return view('kgb.index', compact('onGoing', 'riwayat', 'stats'));
+        return view('kgb.index', compact('onGoing', 'riwayat', 'stats', 'verifierStage'));
     }
 
     /**
@@ -81,6 +87,7 @@ class KgbPengurusanController extends Controller
             'diprosesOleh',
             'logs.dilakukanOleh'
         ])->findOrFail($id);
+        $this->authorizeKgbView($pengurusan);
 
         $pegawai = $pengurusan->pegawai;
 
@@ -117,7 +124,31 @@ class KgbPengurusanController extends Controller
             }
         }
 
-        return view('kgb.show', compact('pengurusan'));
+        $pegawaiUser = $this->authenticatedPegawai();
+        $verifierStage = $pegawaiUser ? $this->verificationStageFor($pegawaiUser) : null;
+        $canEditVerification = $verifierStage === 'operator'
+            && $pengurusan->tahap_verifikasi === 'operator'
+            && in_array($pengurusan->status, ['pending', 'proses'], true);
+        $canVerify = in_array($verifierStage, ['kasubag_umum', 'kepala_kantor'], true)
+            && $pengurusan->tahap_verifikasi === $verifierStage
+            && in_array($pengurusan->status, ['pending', 'proses'], true);
+        if ($canVerify) {
+            return redirect()->route('kgb.proses-form', $pengurusan->id);
+        }
+
+        $canCancelProses = $verifierStage === 'kepala_kantor'
+            && $pengurusan->status === 'selesai'
+            && $pengurusan->logs()
+                ->where('dilakukan_oleh', Auth::id())
+                ->where('aktivitas', 'verifikasi_kepala_kantor')
+                ->exists();
+
+        return view('kgb.show', compact(
+            'pengurusan',
+            'canEditVerification',
+            'canCancelProses',
+            'verifierStage'
+        ));
     }
 
     /**
@@ -127,7 +158,17 @@ class KgbPengurusanController extends Controller
     {
         $pengurusan = KgbPengurusan::findOrFail($id);
 
-        if ($pengurusan->status != 'pending') {
+        $pegawaiUser = $this->authenticatedPegawai();
+        $verifierStage = $pegawaiUser ? $this->verificationStageFor($pegawaiUser) : null;
+
+        if (!in_array($verifierStage, ['operator', 'kasubag_umum', 'kepala_kantor'], true)) {
+            abort(403);
+        }
+
+        $this->assertVerifierStage($pengurusan, $verifierStage);
+        $readOnly = $verifierStage !== 'operator';
+
+        if (!in_array($pengurusan->status, ['pending', 'proses'], true)) {
             return redirect()->route('kgb.index')->with('error', 'Pengurusan ini sudah diproses atau selesai.');
         }
 
@@ -190,24 +231,26 @@ class KgbPengurusanController extends Controller
             'sk_terakhir' => $skTerakhir, // Kirim variabel ini ke View
             'nomor_sk_saran' => $this->generateNomorSk($pengurusan),
             'pejabat_default' => 'Kepala Badan Pusat Statistik',
+            'readOnly' => $readOnly,
+            'verifierStage' => $verifierStage,
         ];
 
         return view('kgb.proses', $data);
     }
 
     /**
-     * Proses KGB (Generate SK)
+     * Simpan pemeriksaan Operator dan teruskan KGB ke Kasubag Umum.
      */
     public function proses(Request $request, $id)
     {
         $pengurusan = KgbPengurusan::findOrFail($id);
+        $this->assertVerifierStage($pengurusan, 'operator');
 
-        if ($pengurusan->status != 'pending') {
-            return redirect()->route('kgb.index')
-                ->with('error', 'Pengurusan ini sudah diproses.');
+        if (!in_array($pengurusan->status, ['pending', 'proses'], true)) {
+            abort(403);
         }
 
-        $request->validate([
+        $data = $request->validate([
             'nomor_sk' => 'required|string|max:50',
             'tanggal_sk' => 'required|date',
             'pejabat_penetap' => 'required|string|max:100',
@@ -217,77 +260,175 @@ class KgbPengurusanController extends Controller
             'masa_kerja_golongan' => 'required|string|max:20',
             'masa_kerja_kgb' => 'required|string|max:20',
             'dasar_peraturan' => 'required|string|max:50',
+            'tmt_gaji_baru' => 'required|date',
+            'sk_pangkat_nomor' => 'nullable|string|max:50',
+            'sk_pangkat_tanggal' => 'nullable|date',
+            'sk_pangkat_pejabat' => 'nullable|string|max:100',
+            'sk_pangkat_tmt_gaji' => 'nullable|date',
+            'sk_pangkat_masa_kerja' => 'nullable|string|max:20',
         ]);
 
-        DB::transaction(function () use ($request, $pengurusan) {
+        DB::transaction(function () use ($request, $data, $id) {
+            $pengurusan = KgbPengurusan::lockForUpdate()->findOrFail($id);
+            $this->assertVerifierStage($pengurusan, 'operator');
+
+            if (!in_array($pengurusan->status, ['pending', 'proses'], true)) {
+                abort(403);
+            }
+
+            $dataLama = $pengurusan->getOriginal();
+            $pengurusan->update([
+                'nomor_sk' => $data['nomor_sk'],
+                'tanggal_sk' => $data['tanggal_sk'],
+                'pejabat_penetap' => $data['pejabat_penetap'],
+                'nip_pejabat' => $data['nip_pejabat'] ?? null,
+                'gaji_pokok_lama' => $data['gaji_pokok_lama'],
+                'gaji_pokok_baru' => $data['gaji_pokok_baru'],
+                'masa_kerja_golongan' => $data['masa_kerja_golongan'],
+                'masa_kerja_kgb' => $data['masa_kerja_kgb'],
+                'dasar_peraturan' => $data['dasar_peraturan'],
+                'tmt_gaji_baru' => $data['tmt_gaji_baru'],
+                'sk_pangkat_nomor' => $data['sk_pangkat_nomor'] ?? null,
+                'sk_pangkat_tanggal' => $data['sk_pangkat_tanggal'] ?? null,
+                'sk_pangkat_pejabat' => $data['sk_pangkat_pejabat'] ?? null,
+                'sk_pangkat_tmt_gaji' => $data['sk_pangkat_tmt_gaji'] ?? null,
+                'sk_pangkat_masa_kerja' => $data['sk_pangkat_masa_kerja'] ?? null,
+                'status' => 'proses',
+                'tahap_verifikasi' => 'kasubag_umum',
+                'keterangan' => 'Diverifikasi Operator; menunggu verifikasi Kasubag Umum',
+            ]);
+
+            KgbLog::create([
+                'pengurusan_sk_kgb_id' => $pengurusan->id,
+                'pegawai_id' => $pengurusan->pegawai_id,
+                'nip' => $pengurusan->nip,
+                'nama' => $pengurusan->nama,
+                'aktivitas' => 'verifikasi_operator',
+                'deskripsi' => 'KGB diverifikasi Operator dan diteruskan ke Kasubag Umum',
+                'data_lama' => $dataLama,
+                'data_baru' => $pengurusan->getAttributes(),
+                'dilakukan_oleh' => Auth::id(),
+                'ip_address' => $request->ip(),
+                'waktu' => Carbon::now(),
+            ]);
+
+            $this->notifyVerifier(
+                'kasubag_umum',
+                $pengurusan,
+                'KGB ' . $pengurusan->nama . ' menunggu verifikasi Anda sebagai Kasubag Umum.'
+            );
+        });
+
+        $this->broadcastKgbWhatsApp($id, 'operator_forwarded');
+
+        return redirect()->route('kgb.show', $pengurusan->id)
+            ->with('success', 'KGB berhasil diverifikasi dan diteruskan ke Kasubag Umum.');
+    }
+
+    /**
+     * Verifikasi tahap Kasubag Umum atau Kepala Kantor.
+     */
+    public function verifikasi(Request $request, $id)
+    {
+        $pegawaiUser = $this->authenticatedPegawai();
+        $verifierStage = $pegawaiUser ? $this->verificationStageFor($pegawaiUser) : null;
+
+        if (!in_array($verifierStage, ['kasubag_umum', 'kepala_kantor'], true)) {
+            abort(403);
+        }
+
+        DB::transaction(function () use ($request, $id, $verifierStage) {
+            $pengurusan = KgbPengurusan::lockForUpdate()->findOrFail($id);
+            $this->assertVerifierStage($pengurusan, $verifierStage);
+
+            if ($verifierStage === 'kasubag_umum') {
+                $pengurusan->update([
+                    'tahap_verifikasi' => 'kepala_kantor',
+                    'status' => 'proses',
+                    'keterangan' => 'Diverifikasi Kasubag Umum; menunggu verifikasi Kepala Kantor',
+                ]);
+
+                KgbLog::create([
+                    'pengurusan_sk_kgb_id' => $pengurusan->id,
+                    'pegawai_id' => $pengurusan->pegawai_id,
+                    'nip' => $pengurusan->nip,
+                    'nama' => $pengurusan->nama,
+                    'aktivitas' => 'verifikasi_kasubag_umum',
+                    'deskripsi' => 'KGB diverifikasi Kasubag Umum dan diteruskan ke Kepala Kantor',
+                    'data_lama' => ['tahap_verifikasi' => 'kasubag_umum'],
+                    'data_baru' => ['tahap_verifikasi' => 'kepala_kantor'],
+                    'dilakukan_oleh' => Auth::id(),
+                    'ip_address' => $request->ip(),
+                    'waktu' => Carbon::now(),
+                ]);
+
+                $this->notifyVerifier(
+                    'kepala_kantor',
+                    $pengurusan,
+                    'KGB ' . $pengurusan->nama . ' menunggu verifikasi Anda sebagai Kepala Kantor.'
+                );
+
+                return;
+            }
+
             $pegawai = $pengurusan->pegawai;
+            if (!$pegawai) {
+                abort(404);
+            }
+
             $dataLama = $pegawai->toArray();
-
-            // Hitung masa kerja dari data pegawai
-            $masaKerjaGolongan = $pegawai->hitungMasaKerjaSegaris($pegawai->tmt_pangkat_terakhir);
-            $masaKerjaKGB = $pegawai->hitungMasaKerjaSegaris($pengurusan->tmt_kgb_baru);
-
-            // Update pegawai
             $pegawai->tmt_kgb_terakhir = $pengurusan->tmt_kgb_baru;
             $pegawai->tmt_gaji_terakhir = $pengurusan->tmt_gaji_baru;
-            $pegawai->gaji_pokok_saat_ini = $request->gaji_pokok_baru;
+            $pegawai->gaji_pokok_saat_ini = $pengurusan->gaji_pokok_baru;
             $pegawai->save();
 
-            // Riwayat gaji baru
             KgbRiwayatGaji::create([
                 'pegawai_id' => $pegawai->id,
-                'gaji_pokok' => $request->gaji_pokok_baru,
+                'gaji_pokok' => $pengurusan->gaji_pokok_baru,
                 'tmt_berlaku' => $pengurusan->tmt_gaji_baru,
                 'jenis' => 'KGB',
-                'nomor_sk' => $request->nomor_sk,
-                'tanggal_sk' => $request->tanggal_sk,
-                'pejabat_penetap' => $request->pejabat_penetap,
-                'dasar_peraturan' => $request->dasar_peraturan,
+                'nomor_sk' => $pengurusan->nomor_sk,
+                'tanggal_sk' => $pengurusan->tanggal_sk,
+                'pejabat_penetap' => $pengurusan->pejabat_penetap,
+                'dasar_peraturan' => $pengurusan->dasar_peraturan,
             ]);
 
-            // Update pengurusan dengan data yang sudah dihitung
             $pengurusan->update([
                 'status' => 'selesai',
-                'nomor_sk' => $request->nomor_sk,
-                'tanggal_sk' => $request->tanggal_sk,
-                'pejabat_penetap' => $request->pejabat_penetap,
-                'nip_pejabat' => $request->nip_pejabat,
-                'gaji_pokok_lama' => $request->gaji_pokok_lama,
-                'gaji_pokok_baru' => $request->gaji_pokok_baru,
-                'masa_kerja_golongan' => $request->masa_kerja_golongan, // Ambil dari form
-                'masa_kerja_kgb' => $request->masa_kerja_kgb, // Ambil dari form
-                'dasar_peraturan' => $request->dasar_peraturan,
-                'tmt_gaji_baru' => $pengurusan->tmt_gaji_baru,
+                'tahap_verifikasi' => null,
                 'tanggal_selesai' => Carbon::now(),
                 'diproses_oleh' => Auth::id(),
-                'keterangan' => 'SK KGB selesai diproses',
-
-
-                'sk_pangkat_nomor' => $request->sk_pangkat_nomor,
-                'sk_pangkat_tanggal' => $request->sk_pangkat_tanggal,
-                'sk_pangkat_pejabat' => $request->sk_pangkat_pejabat,
-                'sk_pangkat_tmt_gaji' => $request->sk_pangkat_tmt_gaji,
-                'sk_pangkat_masa_kerja' => $request->sk_pangkat_masa_kerja,
+                'keterangan' => 'SK KGB selesai diverifikasi Kepala Kantor',
             ]);
 
-            // Log
             KgbLog::create([
                 'pengurusan_sk_kgb_id' => $pengurusan->id,
                 'pegawai_id' => $pegawai->id,
                 'nip' => $pegawai->nip,
                 'nama' => $pegawai->fullname,
-                'aktivitas' => 'selesai',
-                'deskripsi' => 'SK KGB selesai diproses dengan nomor: ' . $request->nomor_sk,
+                'aktivitas' => 'verifikasi_kepala_kantor',
+                'deskripsi' => 'KGB disetujui Kepala Kantor dan proses SK selesai',
                 'data_lama' => $dataLama,
                 'data_baru' => $pegawai->toArray(),
                 'dilakukan_oleh' => Auth::id(),
                 'ip_address' => $request->ip(),
-                'waktu' => Carbon::now()
+                'waktu' => Carbon::now(),
             ]);
+
+            $message = 'KGB ' . $pengurusan->nama . ' telah disetujui Kepala Kantor.';
+            $this->notifyApplicant($pengurusan, $message);
         });
 
-        return redirect()->route('kgb.show', $pengurusan->id)
-            ->with('success', '✅ SK KGB berhasil diproses!');
+        $whatsAppMessageKey = $verifierStage === 'kasubag_umum'
+            ? 'kasubag_forwarded'
+            : 'head_approved';
+        $this->broadcastKgbWhatsApp($id, $whatsAppMessageKey);
+
+        $message = $verifierStage === 'kasubag_umum'
+            ? 'KGB berhasil diverifikasi dan diteruskan ke Kepala Kantor.'
+            : 'KGB berhasil diverifikasi dan ditandai selesai.';
+
+        return redirect()->route('kgb.show', $id)->with('success', $message);
     }
 
     /**
@@ -296,6 +437,7 @@ class KgbPengurusanController extends Controller
     public function generateWord($id)
     {
         $pengurusan = KgbPengurusan::with(['pegawai'])->findOrFail($id);
+        $this->authorizeKgbView($pengurusan);
 
         if ($pengurusan->status != 'selesai') {
             return redirect()->route('kgb.index')
@@ -358,6 +500,7 @@ class KgbPengurusanController extends Controller
     public function preview($id)
     {
         $pengurusan = KgbPengurusan::with(['pegawai'])->findOrFail($id);
+        $this->authorizeKgbView($pengurusan);
 
         if ($pengurusan->status != 'selesai') {
             return redirect()->route('kgb.index')
@@ -438,11 +581,73 @@ class KgbPengurusanController extends Controller
     }
 
     /**
+     * Kembalikan pengurusan KGB ke Operator untuk diperbaiki.
+     */
+    public function kembalikanKeOperator(Request $request, $id)
+    {
+        $pegawaiUser = $this->authenticatedPegawai();
+        $verifierStage = $pegawaiUser ? $this->verificationStageFor($pegawaiUser) : null;
+
+        if (!in_array($verifierStage, ['kasubag_umum', 'kepala_kantor'], true)) {
+            abort(403);
+        }
+
+        $data = $request->validate([
+            'alasan' => 'required|string|max:1000',
+        ]);
+
+        DB::transaction(function () use ($request, $data, $id, $verifierStage) {
+            $pengurusan = KgbPengurusan::lockForUpdate()->findOrFail($id);
+            $this->assertVerifierStage($pengurusan, $verifierStage);
+
+            if (!in_array($pengurusan->status, ['pending', 'proses'], true)) {
+                abort(403);
+            }
+
+            $dataLama = $pengurusan->getOriginal();
+            $pengurusan->update([
+                'status' => 'proses',
+                'tahap_verifikasi' => 'operator',
+                'keterangan' => 'Dikembalikan ke Operator untuk diperbaiki',
+            ]);
+
+            $namaTahap = $verifierStage === 'kasubag_umum'
+                ? 'Kasubag Umum'
+                : 'Kepala Kantor';
+            $pesan = 'KGB ' . $pengurusan->nama . ' dikembalikan ke Operator oleh '
+                . $namaTahap . '. Alasan: ' . $data['alasan'];
+
+            KgbLog::create([
+                'pengurusan_sk_kgb_id' => $pengurusan->id,
+                'pegawai_id' => $pengurusan->pegawai_id,
+                'nip' => $pengurusan->nip,
+                'nama' => $pengurusan->nama,
+                'aktivitas' => 'pengembalian_ke_operator',
+                'deskripsi' => $pesan,
+                'data_lama' => $dataLama,
+                'data_baru' => $pengurusan->getAttributes(),
+                'dilakukan_oleh' => Auth::id(),
+                'ip_address' => $request->ip(),
+                'waktu' => Carbon::now(),
+            ]);
+
+            $this->notifyVerifier('operator', $pengurusan, $pesan);
+            $this->notifyApplicant($pengurusan, $pesan);
+        });
+
+        $this->broadcastKgbWhatsApp($id, 'returned_to_operator');
+
+        return redirect()->route('kgb.show', $id)
+            ->with('success', 'KGB berhasil dikembalikan ke Operator.');
+    }
+
+    /**
      * Batalkan pengurusan KGB
      */
     public function batal($id)
     {
         $pengurusan = KgbPengurusan::findOrFail($id);
+        $this->assertVerifierStage($pengurusan, 'operator');
 
         if ($pengurusan->status != 'pending') {
             return redirect()->route('kgb.index')
@@ -451,6 +656,7 @@ class KgbPengurusanController extends Controller
 
         $pengurusan->update([
             'status' => 'dibatalkan',
+            'tahap_verifikasi' => null,
             'keterangan' => 'Dibatalkan oleh operator',
         ]);
 
@@ -466,6 +672,11 @@ class KgbPengurusanController extends Controller
             'waktu' => Carbon::now()
         ]);
 
+        $this->notifyApplicant(
+            $pengurusan,
+            'Pengajuan KGB ' . $pengurusan->nama . ' telah dibatalkan.'
+        );
+
         return redirect()->route('kgb.index')
             ->with('success', 'Pengurusan KGB berhasil dibatalkan.');
     }
@@ -473,6 +684,253 @@ class KgbPengurusanController extends Controller
     // ============================================================
     // HELPER FUNCTIONS
     // ============================================================
+
+    private function authenticatedPegawai(): ?Pegawai
+    {
+        $user = Auth::user();
+
+        if (!$user || !$user->nip) {
+            return null;
+        }
+
+        return Pegawai::where('nip', $user->nip)->first();
+    }
+
+    private function verificationStageFor(Pegawai $pegawai): ?string
+    {
+        foreach (self::VERIFICATION_STAGES as $stage => $pegawaiId) {
+            if ((int) $pegawai->id === $pegawaiId) {
+                return $stage;
+            }
+        }
+
+        return null;
+    }
+
+    private function assertVerifierStage(KgbPengurusan $pengurusan, string $stage): void
+    {
+        $pegawai = $this->authenticatedPegawai();
+
+        if (
+            !$pegawai
+            || $this->verificationStageFor($pegawai) !== $stage
+            || $pengurusan->tahap_verifikasi !== $stage
+        ) {
+            abort(403);
+        }
+    }
+
+    private function assertFinalApprover(KgbPengurusan $pengurusan): void
+    {
+        $pegawai = $this->authenticatedPegawai();
+
+        if (
+            !$pegawai
+            || $this->verificationStageFor($pegawai) !== 'kepala_kantor'
+            || !$pengurusan->logs()
+                ->where('dilakukan_oleh', Auth::id())
+                ->where('aktivitas', 'verifikasi_kepala_kantor')
+                ->exists()
+        ) {
+            abort(403);
+        }
+    }
+
+    private function authorizeKgbView(KgbPengurusan $pengurusan): void
+    {
+        $pegawai = $this->authenticatedPegawai();
+
+        if (!$pegawai) {
+            abort(403);
+        }
+
+        $verifierStage = $this->verificationStageFor($pegawai);
+
+        if (
+            $verifierStage
+            && (
+                $pengurusan->tahap_verifikasi === $verifierStage
+                || (int) $pengurusan->pegawai_id === (int) $pegawai->id
+                || $pengurusan->logs()->where('dilakukan_oleh', Auth::id())->exists()
+            )
+        ) {
+            return;
+        }
+
+        if (
+            !$verifierStage
+            && (int) $pengurusan->pegawai_id === (int) $pegawai->id
+        ) {
+            return;
+        }
+
+        abort(403);
+    }
+
+    private function notifyVerifier(string $stage, KgbPengurusan $pengurusan, string $message): void
+    {
+        $pegawaiId = self::VERIFICATION_STAGES[$stage];
+        $pegawai = Pegawai::find($pegawaiId);
+        $user = $pegawai ? User::where('nip', $pegawai->nip)->first() : null;
+
+        if (!$user) {
+            Log::warning('Tidak dapat mengirim notifikasi verifikasi KGB: akun verifikator tidak ditemukan.', [
+                'kgb_id' => $pengurusan->id,
+                'tahap_verifikasi' => $stage,
+                'pegawai_id' => $pegawaiId,
+            ]);
+
+            return;
+        }
+
+        $user->notify(new KgbVerificationNotification(
+            (int) $pengurusan->id,
+            $pengurusan->nama,
+            $pengurusan->nip,
+            $stage,
+            $message
+        ));
+    }
+
+    private function broadcastKgbWhatsApp(int $kgbId, string $messageKey): void
+    {
+        $pengurusan = KgbPengurusan::with('pegawai')->findOrFail($kgbId);
+        $recipients = Pegawai::whereIn('id', array_values(self::VERIFICATION_STAGES))->get();
+        $url = route('kgb.show', $pengurusan->id);
+
+        if ($pengurusan->pegawai) {
+            $recipients->push($pengurusan->pegawai);
+        } else {
+            Log::warning('Tidak dapat mengirim WhatsApp KGB: data pegawai pemohon tidak ditemukan.', [
+                'kgb_id' => $pengurusan->id,
+                'pegawai_id' => $pengurusan->pegawai_id,
+            ]);
+        }
+
+        $sentNumbers = [];
+
+        foreach ($recipients->unique('id') as $recipient) {
+            $phone = trim((string) $recipient->no_hp);
+
+            if ($phone === '') {
+                Log::warning('Tidak dapat mengirim WhatsApp KGB: nomor telepon pegawai kosong.', [
+                    'kgb_id' => $pengurusan->id,
+                    'pegawai_id' => $recipient->id,
+                ]);
+
+                continue;
+            }
+
+            $phoneKey = $this->normalizeWhatsAppPhoneKey($phone);
+
+            if ($phoneKey === '') {
+                Log::warning('Tidak dapat mengirim WhatsApp KGB: nomor telepon pegawai tidak valid.', [
+                    'kgb_id' => $pengurusan->id,
+                    'pegawai_id' => $recipient->id,
+                ]);
+
+                continue;
+            }
+
+            if (isset($sentNumbers[$phoneKey])) {
+                continue;
+            }
+
+            $sentNumbers[$phoneKey] = true;
+
+            $linkText = $this->canOpenKgbLink($recipient, $pengurusan)
+                ? $this->kgbWhatsAppText('access_link', ['url' => $url])
+                : $this->kgbWhatsAppText('no_access_link');
+            $message = $this->kgbWhatsAppText($messageKey, [
+                'nama' => $pengurusan->nama,
+                'tautan' => $linkText,
+            ]);
+
+            SendNotification::dispatch([
+                'no_hp' => $phone,
+                'message' => $message,
+            ]);
+        }
+    }
+
+    private function canOpenKgbLink(Pegawai $recipient, KgbPengurusan $pengurusan): bool
+    {
+        $userIds = User::where('nip', $recipient->nip)->pluck('id');
+
+        if ($userIds->isEmpty()) {
+            return false;
+        }
+
+        $verifierStage = $this->verificationStageFor($recipient);
+
+        if (
+            ($verifierStage && $pengurusan->tahap_verifikasi === $verifierStage)
+            || (int) $pengurusan->pegawai_id === (int) $recipient->id
+        ) {
+            return true;
+        }
+
+        return $pengurusan->logs()
+            ->whereIn('dilakukan_oleh', $userIds)
+            ->exists();
+    }
+
+    private function normalizeWhatsAppPhoneKey(string $phone): string
+    {
+        $digits = preg_replace('/\D+/', '', $phone);
+
+        if ($digits === '') {
+            return '';
+        }
+
+        if (substr($digits, 0, 1) === '0') {
+            return '62' . substr($digits, 1);
+        }
+
+        if (substr($digits, 0, 2) === '62') {
+            return $digits;
+        }
+
+        if (substr($digits, 0, 1) === '8') {
+            return '62' . $digits;
+        }
+
+        return $digits;
+    }
+
+    private function kgbWhatsAppText(string $key, array $replacements = []): string
+    {
+        $translationKey = 'kgb.whatsapp.' . $key;
+        $text = Lang::get($translationKey, $replacements, 'id');
+
+        if (!is_string($text) || $text === $translationKey) {
+            throw new \LogicException('Template WhatsApp KGB tidak ditemukan: ' . $translationKey);
+        }
+
+        return $text;
+    }
+
+    private function notifyApplicant(KgbPengurusan $pengurusan, string $message): void
+    {
+        $user = User::where('nip', $pengurusan->nip)->first();
+
+        if (!$user) {
+            Log::warning('Tidak dapat mengirim notifikasi KGB: akun pemohon dengan NIP terkait tidak ditemukan.', [
+                'kgb_id' => $pengurusan->id,
+                'nip' => $pengurusan->nip,
+            ]);
+
+            return;
+        }
+
+        $user->notify(new KgbVerificationNotification(
+            (int) $pengurusan->id,
+            $pengurusan->nama,
+            $pengurusan->nip,
+            null,
+            $message
+        ));
+    }
 
     /**
      * Generate Nomor SK Otomatis
@@ -487,10 +945,10 @@ class KgbPengurusanController extends Controller
             ->where('status', 'selesai')
             ->count() + 1;
 
-        $urutan = str_pad($urutan, 4, '0', STR_PAD_LEFT);
+        $urutan = str_pad($urutan, 3, '0', STR_PAD_LEFT);
         $kodeInstansi = $pengurusan->kode_instansi ?? '13741';
 
-        return "{$tanggal}{$bulan}{$tahun}/{$kodeInstansi}/KPG-{$urutan} Tahun {$tahun}";
+        return "{$tanggal}{$bulan}{$urutan}/{$kodeInstansi}/KPG.630 Tahun {$tahun}";
     }
     /**
      * Generate isi SK KGB untuk template
@@ -553,6 +1011,7 @@ class KgbPengurusanController extends Controller
     public function batalProses($id)
     {
         $pengurusan = KgbPengurusan::findOrFail($id);
+        $this->assertFinalApprover($pengurusan);
 
         if ($pengurusan->status != 'selesai') {
             return back()->with('error', 'Hanya pengurusan yang sudah selesai yang dapat dibatalkan.');
@@ -576,6 +1035,7 @@ class KgbPengurusanController extends Controller
             // 3. Kembalikan status pengurusan ke pending & kosongkan data SK
             $pengurusan->update([
                 'status' => 'pending',
+                'tahap_verifikasi' => 'operator',
                 'nomor_sk' => null,
                 'tanggal_sk' => null,
                 'pejabat_penetap' => null,
@@ -597,7 +1057,19 @@ class KgbPengurusanController extends Controller
                 'ip_address' => request()->ip(),
                 'waktu' => Carbon::now()
             ]);
+
+            $this->notifyVerifier(
+                'operator',
+                $pengurusan,
+                'KGB ' . $pengurusan->nama . ' dikembalikan ke tahap verifikasi Operator.'
+            );
+            $this->notifyApplicant(
+                $pengurusan,
+                'Proses KGB ' . $pengurusan->nama . ' dibatalkan dan dikembalikan ke tahap Operator.'
+            );
         });
+
+        $this->broadcastKgbWhatsApp($pengurusan->id, 'rollback_to_operator');
 
         return back()->with('success', 'Proses KGB berhasil dibatalkan dan dikembalikan ke status Pending.');
     }
