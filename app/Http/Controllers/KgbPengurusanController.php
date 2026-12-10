@@ -22,8 +22,8 @@ use PhpOffice\PhpWord\TemplateProcessor;
 class KgbPengurusanController extends Controller
 {
     private const VERIFICATION_STAGES = [
-        'operator' => 2,
-        'kasubag_umum' => 14,
+        'operator' => 14,
+        'kasubag_umum' => 2,
         'kepala_kantor' => 1,
     ];
 

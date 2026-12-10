@@ -145,6 +145,12 @@
                                 </p>
                             </a>
                         </li>
+                        <li class="nav-item">
+                            <a href="{{ route('kgb.index') }}" class="nav-link">
+                                <i class="nav-icon fas fa-file-contract"></i>
+                                <p>KGB</p>
+                            </a>
+                        </li>
 
                         <li class="nav-header">MISCELLANEOUS</li>
                         <li class="nav-item">

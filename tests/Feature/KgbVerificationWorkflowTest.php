@@ -74,6 +74,23 @@ class KgbVerificationWorkflowTest extends TestCase
         }
     }
 
+    public function test_sidebar_shows_kgb_link_after_pegawai()
+    {
+        $user = User::create([
+            'name' => 'Sidebar user',
+            'email' => 'sidebar@example.test',
+            'password' => 'hashed-password',
+        ]);
+
+        $this->actingAs($user)
+            ->view('template')
+            ->assertSeeInOrder([
+                'Tabel Pegawai',
+                route('kgb.index'),
+                'KGB',
+            ], false);
+    }
+
     public function test_notifications_migration_creates_the_database_notification_schema()
     {
         Schema::connection('sqlite')->drop('notifications');
