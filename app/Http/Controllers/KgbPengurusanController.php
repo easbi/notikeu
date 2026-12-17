@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Carbon\Carbon;
 use PhpOffice\PhpWord\TemplateProcessor;
 
@@ -228,7 +229,7 @@ class KgbPengurusanController extends Controller
             'masa_kerja_kgb' => $masaKerjaKGB,
             'tmt_kgb_berikutnya' => $pegawai->tmt_kgb_berikutnya,
             'sk_terakhir' => $skTerakhir, // Kirim variabel ini ke View
-            'nomor_sk_saran' => $this->generateNomorSk($pengurusan),
+            'nomor_sk_saran' => $this->generateNomorSk($pengurusan, $pengurusan->tanggal_sk),
             'pejabat_default' => 'Kepala Badan Pusat Statistik',
             'readOnly' => $readOnly,
             'verifierStage' => $verifierStage,
@@ -250,7 +251,12 @@ class KgbPengurusanController extends Controller
         }
 
         $data = $request->validate([
-            'nomor_sk' => 'required|string|max:50',
+            'nomor_sk' => [
+                'required',
+                'string',
+                'max:50',
+                Rule::unique('pengurusan_sk_kgb', 'nomor_sk')->ignore($pengurusan->id),
+            ],
             'tanggal_sk' => 'required|date',
             'pejabat_penetap' => 'required|string|max:100',
             'nip_pejabat' => 'nullable|string|max:18',
@@ -265,6 +271,8 @@ class KgbPengurusanController extends Controller
             'sk_pangkat_pejabat' => 'nullable|string|max:100',
             'sk_pangkat_tmt_gaji' => 'nullable|date',
             'sk_pangkat_masa_kerja' => 'nullable|string|max:20',
+        ], [
+            'nomor_sk.unique' => 'Nomor SK sudah digunakan pada pengajuan KGB lain.',
         ]);
 
         DB::transaction(function () use ($request, $data, $id) {
@@ -934,20 +942,55 @@ class KgbPengurusanController extends Controller
     /**
      * Generate Nomor SK Otomatis
      */
-    protected function generateNomorSk($pengurusan)
+    /**
+     * Standar: TTBBXXX/{kode_instansi}/KPG.630 Tahun YYYY
+     * TT, BB, YYYY = tanggal, bulan, tahun Tanggal SK;
+     * XXX = nomor urut SK pada Tanggal SK tersebut.
+     */
+    protected function generateNomorSk(KgbPengurusan $pengurusan, $tanggalSk = null): string
     {
-        $tahun = Carbon::now()->year;
-        $bulan = Carbon::now()->format('m');
-        $tanggal = Carbon::now()->format('d');
+        $tanggal = $tanggalSk ? Carbon::parse($tanggalSk) : Carbon::today();
+        $prefix = $tanggal->format('dm');
 
-        $urutan = KgbPengurusan::whereYear('created_at', $tahun)
-            ->where('status', 'selesai')
-            ->count() + 1;
+        // Semua SK lain yang sudah bernomor pada Tanggal SK yang sama (status apa pun).
+        // SK yang dibatalkan nomornya dikosongkan, sehingga tidak ikut dihitung.
+        $nomorTerpakai = KgbPengurusan::whereDate('tanggal_sk', $tanggal->toDateString())
+            ->whereNotNull('nomor_sk')
+            ->where('nomor_sk', '!=', '')
+            ->where('id', '!=', $pengurusan->id)
+            ->pluck('nomor_sk');
 
-        $urutan = str_pad($urutan, 3, '0', STR_PAD_LEFT);
-        $kodeInstansi = $pengurusan->kode_instansi ?? '13741';
+        $urutanTerbesar = $nomorTerpakai->reduce(function ($max, $nomor) use ($prefix) {
+            if (preg_match('/^' . $prefix . '(\d{3,})\//', trim($nomor), $match)) {
+                return max($max, (int) $match[1]);
+            }
 
-        return "{$tanggal}{$bulan}{$urutan}/{$kodeInstansi}/KPG.630 Tahun {$tahun}";
+            return $max;
+        }, 0);
+
+        // Nomor yang diketik di luar format tetap dihitung sebagai satu SK pada tanggal itu.
+        $urutan = max($urutanTerbesar, $nomorTerpakai->count()) + 1;
+        $urutan = str_pad((string) $urutan, 3, '0', STR_PAD_LEFT);
+        $kodeInstansi = $pengurusan->kode_instansi ?: '13741';
+
+        return "{$prefix}{$urutan}/{$kodeInstansi}/KPG.630 Tahun {$tanggal->year}";
+    }
+
+    /**
+     * Saran nomor SK untuk Tanggal SK tertentu (dipanggil saat Tanggal SK di form diubah).
+     */
+    public function nomorSkSaran(Request $request, $id)
+    {
+        $pengurusan = KgbPengurusan::findOrFail($id);
+        $this->assertVerifierStage($pengurusan, 'operator');
+
+        $data = $request->validate([
+            'tanggal' => 'required|date',
+        ]);
+
+        return response()->json([
+            'nomor_sk' => $this->generateNomorSk($pengurusan, $data['tanggal']),
+        ]);
     }
     /**
      * Generate isi SK KGB untuk template

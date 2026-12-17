@@ -1091,6 +1091,146 @@ class KgbVerificationWorkflowTest extends TestCase
         ]);
     }
 
+    public function test_nomor_sk_saran_uses_sk_date_and_daily_index_across_statuses()
+    {
+        $operator = $this->createVerifier($this->verifierPegawaiId('operator'));
+        $this->createPegawai(50, 'NIP-50', 'Pemohon nomor SK', 3500000);
+        $kgbId = $this->createKgb(50, 'operator');
+
+        // SK lain pada tanggal yang sama: satu masih proses, satu selesai
+        $this->createNumberedKgb(51, '2026-12-18', '1812001/13741/KPG.630 Tahun 2026', 'proses');
+        $this->createNumberedKgb(52, '2026-12-18', '1812002/13741/KPG.630 Tahun 2026', 'selesai');
+        // Tanggal lain dan tahun lain tidak boleh memengaruhi urutan
+        $this->createNumberedKgb(53, '2026-12-17', '1712005/13741/KPG.630 Tahun 2026', 'selesai');
+        $this->createNumberedKgb(54, '2025-12-18', '1812009/13741/KPG.630 Tahun 2025', 'selesai');
+
+        $this->actingAs($operator)
+            ->getJson(route('kgb.nomor-sk-saran', ['id' => $kgbId, 'tanggal' => '2026-12-18']))
+            ->assertOk()
+            ->assertExactJson(['nomor_sk' => '1812003/13741/KPG.630 Tahun 2026']);
+
+        $this->actingAs($operator)
+            ->getJson(route('kgb.nomor-sk-saran', ['id' => $kgbId, 'tanggal' => '2026-12-19']))
+            ->assertOk()
+            ->assertExactJson(['nomor_sk' => '1912001/13741/KPG.630 Tahun 2026']);
+
+        $this->actingAs($operator)
+            ->getJson(route('kgb.nomor-sk-saran', ['id' => $kgbId, 'tanggal' => '2027-01-05']))
+            ->assertOk()
+            ->assertExactJson(['nomor_sk' => '0501001/13741/KPG.630 Tahun 2027']);
+    }
+
+    public function test_nomor_sk_saran_ignores_own_number_and_cleared_numbers()
+    {
+        $operator = $this->createVerifier($this->verifierPegawaiId('operator'));
+        $this->createPegawai(50, 'NIP-50', 'Pemohon dikembalikan', 3500000);
+        $kgbId = $this->createKgb(50, 'operator');
+        DB::table('pengurusan_sk_kgb')->where('id', $kgbId)->update([
+            'tanggal_sk' => '2026-12-18',
+            'nomor_sk' => '1812001/13741/KPG.630 Tahun 2026',
+        ]);
+        // SK yang dibatalkan: nomornya dikosongkan
+        $this->createNumberedKgb(51, '2026-12-18', null, 'pending');
+
+        $this->actingAs($operator)
+            ->getJson(route('kgb.nomor-sk-saran', ['id' => $kgbId, 'tanggal' => '2026-12-18']))
+            ->assertOk()
+            ->assertExactJson(['nomor_sk' => '1812001/13741/KPG.630 Tahun 2026']);
+    }
+
+    public function test_nomor_sk_saran_counts_numbers_typed_outside_the_format()
+    {
+        $operator = $this->createVerifier($this->verifierPegawaiId('operator'));
+        $this->createPegawai(50, 'NIP-50', 'Pemohon format bebas', 3500000);
+        $kgbId = $this->createKgb(50, 'operator');
+        $this->createNumberedKgb(51, '2026-12-18', 'B-123/KPG/2026', 'selesai');
+
+        $this->actingAs($operator)
+            ->getJson(route('kgb.nomor-sk-saran', ['id' => $kgbId, 'tanggal' => '2026-12-18']))
+            ->assertOk()
+            ->assertExactJson(['nomor_sk' => '1812002/13741/KPG.630 Tahun 2026']);
+    }
+
+    public function test_nomor_sk_saran_is_only_available_to_the_operator_stage()
+    {
+        $kasubag = $this->createVerifier($this->verifierPegawaiId('kasubag_umum'));
+        $this->createPegawai(50, 'NIP-50', 'Pemohon tahap operator', 3500000);
+        $kgbId = $this->createKgb(50, 'operator');
+
+        $this->actingAs($kasubag)
+            ->getJson(route('kgb.nomor-sk-saran', ['id' => $kgbId, 'tanggal' => '2026-12-18']))
+            ->assertForbidden();
+    }
+
+    public function test_operator_cannot_save_a_nomor_sk_already_used_by_another_kgb()
+    {
+        $operator = $this->createVerifier($this->verifierPegawaiId('operator'));
+        $this->createPegawai(50, 'NIP-50', 'Pemohon nomor ganda', 3500000);
+        $kgbId = $this->createKgb(50, 'operator');
+        $this->createNumberedKgb(51, '2026-12-18', '1812001/13741/KPG.630 Tahun 2026', 'selesai');
+
+        $this->actingAs($operator)
+            ->from(route('kgb.proses-form', $kgbId))
+            ->post(route('kgb.proses', $kgbId), array_merge($this->skInput(), [
+                'nomor_sk' => '1812001/13741/KPG.630 Tahun 2026',
+                'tanggal_sk' => '2026-12-18',
+            ]))
+            ->assertRedirect(route('kgb.proses-form', $kgbId))
+            ->assertSessionHasErrors(['nomor_sk' => 'Nomor SK sudah digunakan pada pengajuan KGB lain.']);
+
+        $this->assertDatabaseHas('pengurusan_sk_kgb', [
+            'id' => $kgbId,
+            'status' => 'pending',
+            'tahap_verifikasi' => 'operator',
+            'nomor_sk' => null,
+        ]);
+    }
+
+    public function test_operator_process_form_suggests_todays_nomor_sk_and_refresh_endpoint()
+    {
+        \Carbon\Carbon::setTestNow('2026-12-18 09:00:00');
+
+        try {
+            $operator = $this->createVerifier($this->verifierPegawaiId('operator'));
+            $this->createPegawai(50, 'NIP-50', 'Pemohon form', 3500000);
+            $kgbId = $this->createKgb(50, 'operator');
+            $this->createNumberedKgb(51, '2026-12-18', '1812001/13741/KPG.630 Tahun 2026', 'proses');
+
+            $this->actingAs($operator)
+                ->get(route('kgb.proses-form', $kgbId))
+                ->assertOk()
+                ->assertSee('1812002/13741/KPG.630 Tahun 2026')
+                ->assertSee('nomor-sk-saran', false);
+        } finally {
+            \Carbon\Carbon::setTestNow();
+        }
+    }
+
+    private function verifierPegawaiId(string $stage): int
+    {
+        $stages = (new \ReflectionClassConstant(
+            \App\Http\Controllers\KgbPengurusanController::class,
+            'VERIFICATION_STAGES'
+        ))->getValue();
+
+        return $stages[$stage];
+    }
+
+    private function createNumberedKgb(int $pegawaiId, string $tanggalSk, ?string $nomorSk, string $status): int
+    {
+        $this->createPegawai($pegawaiId, 'NIP-' . $pegawaiId, 'Pegawai ' . $pegawaiId, 3500000);
+        $kgbId = $this->createKgb($pegawaiId, $status === 'selesai' ? 'operator' : 'kasubag_umum');
+
+        DB::table('pengurusan_sk_kgb')->where('id', $kgbId)->update([
+            'status' => $status,
+            'tahap_verifikasi' => $status === 'selesai' ? null : 'kasubag_umum',
+            'tanggal_sk' => $tanggalSk,
+            'nomor_sk' => $nomorSk,
+        ]);
+
+        return $kgbId;
+    }
+
     private function createKgbReadyForReturn(string $stage): array
     {
         $this->createPegawai(50, 'NIP-50', 'Applicant for return', 3500000);

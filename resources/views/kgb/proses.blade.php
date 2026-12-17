@@ -65,6 +65,18 @@
 
         <div class="content">
             <div class="container-fluid">
+                @if (!$readOnly && $errors->any())
+                    <div class="alert alert-danger alert-dismissible">
+                        <button type="button" class="close" data-dismiss="alert">×</button>
+                        <i class="fas fa-exclamation-circle"></i> Data belum dapat disimpan:
+                        <ul class="mb-0">
+                            @foreach ($errors->all() as $error)
+                                <li>{{ $error }}</li>
+                            @endforeach
+                        </ul>
+                    </div>
+                @endif
+
                 @if (!$readOnly)
                     <form action="{{ route('kgb.proses', $pengurusan->id) }}" method="POST">
                         @csrf
@@ -202,16 +214,26 @@
                                 <div class="col-md-4">
                                     <div class="form-group">
                                         <label>Nomor SK <span class="text-danger">*</span></label>
-                                        <input type="text" name="nomor_sk" class="form-control"
+                                        <input type="text" name="nomor_sk" id="nomor_sk"
+                                            class="form-control @error('nomor_sk') is-invalid @enderror"
                                             value="{{ $formValues['nomor_sk'] }}" required
                                             @if ($readOnly) disabled @endif>
-                                        <small class="text-muted">Saran: {{ $nomor_sk_saran }}</small>
+                                        @error('nomor_sk')
+                                            <span class="invalid-feedback d-block">{{ $message }}</span>
+                                        @enderror
+                                        @unless ($readOnly)
+                                            <small class="text-muted">
+                                                Saran: <span id="nomor_sk_saran">{{ $nomor_sk_saran }}</span>
+                                                <a href="#" id="pakai_nomor_sk_saran" class="ml-1">(pakai)</a>
+                                            </small>
+                                            <small class="form-text text-muted">Format: TTBBXXX/13741/KPG.630 Tahun YYYY, mengikuti Tanggal SK.</small>
+                                        @endunless
                                     </div>
                                 </div>
                                 <div class="col-md-4">
                                     <div class="form-group">
                                         <label>Tanggal SK <span class="text-danger">*</span></label>
-                                        <input type="date" name="tanggal_sk" class="form-control"
+                                        <input type="date" name="tanggal_sk" id="tanggal_sk" class="form-control"
                                             value="{{ $formValues['tanggal_sk'] }}" required
                                             @if ($readOnly) disabled @endif>
                                     </div>
@@ -332,3 +354,53 @@
         </div>
     </div>
 @endsection
+
+@unless ($readOnly)
+@push('scripts')
+<script>
+    (function () {
+        var inputNomor = document.getElementById('nomor_sk');
+        var inputTanggal = document.getElementById('tanggal_sk');
+        var teksSaran = document.getElementById('nomor_sk_saran');
+        var tombolPakai = document.getElementById('pakai_nomor_sk_saran');
+        if (!inputNomor || !inputTanggal || !teksSaran) {
+            return;
+        }
+
+        var urlSaran = @json(route('kgb.nomor-sk-saran', $pengurusan->id));
+
+        // Nomor ikut diperbarui hanya jika operator belum mengetik nomor sendiri
+        function nomorBelumDiubah() {
+            return inputNomor.value.trim() === '' || inputNomor.value.trim() === teksSaran.textContent.trim();
+        }
+
+        inputTanggal.addEventListener('change', function () {
+            if (!inputTanggal.value) {
+                return;
+            }
+
+            var ikutiSaran = nomorBelumDiubah();
+            fetch(urlSaran + '?tanggal=' + encodeURIComponent(inputTanggal.value), {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin'
+            })
+                .then(function (res) { return res.ok ? res.json() : Promise.reject(res); })
+                .then(function (data) {
+                    teksSaran.textContent = data.nomor_sk;
+                    if (ikutiSaran) {
+                        inputNomor.value = data.nomor_sk;
+                    }
+                })
+                .catch(function () { /* biarkan saran lama bila gagal */ });
+        });
+
+        if (tombolPakai) {
+            tombolPakai.addEventListener('click', function (e) {
+                e.preventDefault();
+                inputNomor.value = teksSaran.textContent.trim();
+            });
+        }
+    })();
+</script>
+@endpush
+@endunless

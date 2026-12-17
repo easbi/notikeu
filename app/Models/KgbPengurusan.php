@@ -3,7 +3,6 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Carbon\Carbon;
 
 class KgbPengurusan extends Model
 {
@@ -90,21 +89,5 @@ class KgbPengurusan extends Model
     public function getGajiBaruFormattedAttribute()
     {
         return 'Rp ' . number_format($this->gaji_pokok_baru, 0, ',', '.') . ',-';
-    }
-
-    // ============ HELPER ============
-
-    public function generateNomorSk($kode = '13741')
-    {
-        $tahun = Carbon::now()->year;
-        $urutan = str_pad(
-            self::whereYear('created_at', $tahun)
-                ->where('status', 'selesai')
-                ->count() + 1,
-            4,
-            '0',
-            STR_PAD_LEFT
-        );
-        return Carbon::now()->format('dmY') . "/{$kode}/KPG-{$urutan} Tahun {$tahun}";
     }
 }

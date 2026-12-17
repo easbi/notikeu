@@ -62,6 +62,7 @@ Route::prefix('kgb')->middleware(['auth'])->group(function () {
     Route::get('/{id}', [KgbPengurusanController::class, 'show'])->name('kgb.show');
     Route::get('/{id}/proses', [KgbPengurusanController::class, 'prosesForm'])->name('kgb.proses-form');
     Route::post('/{id}/proses', [KgbPengurusanController::class, 'proses'])->name('kgb.proses');
+    Route::get('/{id}/nomor-sk-saran', [KgbPengurusanController::class, 'nomorSkSaran'])->name('kgb.nomor-sk-saran');
     Route::post('/{id}/verifikasi', [KgbPengurusanController::class, 'verifikasi'])->name('kgb.verifikasi');
     Route::post('/{id}/kembalikan-ke-operator', [KgbPengurusanController::class, 'kembalikanKeOperator'])
         ->name('kgb.kembalikan-ke-operator');
