@@ -662,6 +662,102 @@ class KgbVerificationWorkflowTest extends TestCase
         $response->assertDontSee('Waiting for Operator');
     }
 
+    public function test_applicant_history_includes_own_pending_kgb_only()
+    {
+        $this->runMigrationIfPresent('*_add_nip_to_users_table.php');
+        $this->createPegawai(50, 'NIP-50', 'Applicant pending KGB', 3500000);
+        $this->createPegawai(51, 'NIP-51', 'Other pending KGB', 3500000);
+        $applicant = User::create([
+            'name' => 'Applicant',
+            'email' => 'applicant@example.test',
+            'password' => 'hashed-password',
+            'nip' => 'NIP-50',
+        ]);
+        $pendingKgbId = $this->createKgb(50, 'operator');
+        $completedKgbId = $this->createKgb(50, 'operator');
+        DB::table('pengurusan_sk_kgb')
+            ->where('id', $completedKgbId)
+            ->update(['status' => 'selesai']);
+        $this->createKgb(51, 'operator');
+
+        $response = $this->actingAs($applicant)->get(route('kgb.index'));
+
+        $response->assertOk()
+            ->assertSee('Applicant pending KGB')
+            ->assertDontSee('Other pending KGB');
+        $this->assertEqualsCanonicalizing(
+            [$pendingKgbId, $completedKgbId],
+            $response->viewData('riwayat')->pluck('id')->all()
+        );
+        $this->assertSame(1, $response->viewData('stats')['total_selesai']);
+    }
+
+    public function test_each_verifier_sees_all_kgb_history_without_expanding_stage_queue()
+    {
+        $this->runMigrationIfPresent('*_add_nip_to_users_table.php');
+        $this->createVerifier(1);
+        $this->createVerifier(14);
+        $this->createVerifier(2);
+        $this->createPegawai(50, 'NIP-50', 'Operator-stage KGB', 3500000);
+        $this->createPegawai(51, 'NIP-51', 'Kasubag-stage KGB', 3500000);
+        $this->createPegawai(52, 'NIP-52', 'Head-stage KGB', 3500000);
+        $this->createPegawai(53, 'NIP-53', 'Completed KGB', 3500000);
+
+        $kgbByStage = [
+            'operator' => $this->createKgb(50, 'operator'),
+            'kasubag_umum' => $this->createKgb(51, 'kasubag_umum'),
+            'kepala_kantor' => $this->createKgb(52, 'kepala_kantor'),
+        ];
+        $completedKgbId = $this->createKgb(53, 'operator');
+        DB::table('pengurusan_sk_kgb')
+            ->where('id', $kgbByStage['kasubag_umum'])
+            ->update(['status' => 'proses']);
+        DB::table('pengurusan_sk_kgb')
+            ->where('id', $completedKgbId)
+            ->update(['status' => 'selesai']);
+
+        $allKgbIds = array_merge(array_values($kgbByStage), [$completedKgbId]);
+        $verifiers = [
+            1 => 'operator',
+            14 => 'kasubag_umum',
+            2 => 'kepala_kantor',
+        ];
+
+        foreach ($verifiers as $pegawaiId => $stage) {
+            $response = $this->actingAs(User::where('nip', 'NIP-' . $pegawaiId)->first())
+                ->get(route('kgb.index'));
+
+            $response->assertOk();
+            $response->assertSee('Operator-stage KGB')
+                ->assertSee('Kasubag-stage KGB')
+                ->assertSee('Head-stage KGB')
+                ->assertSee('Completed KGB');
+            $this->assertEqualsCanonicalizing(
+                $allKgbIds,
+                $response->viewData('riwayat')->pluck('id')->all()
+            );
+            $this->assertSame(
+                [$kgbByStage[$stage]],
+                $response->viewData('onGoing')->pluck('id')->all()
+            );
+        }
+    }
+
+    public function test_user_without_pegawai_has_empty_kgb_history()
+    {
+        $this->runMigrationIfPresent('*_add_nip_to_users_table.php');
+        $user = User::create([
+            'name' => 'No employee record',
+            'email' => 'no-pegawai@example.test',
+            'password' => 'hashed-password',
+        ]);
+
+        $response = $this->actingAs($user)->get(route('kgb.index'));
+
+        $response->assertOk();
+        $this->assertTrue($response->viewData('riwayat')->isEmpty());
+    }
+
     public function test_verifier_queue_links_to_review_page_instead_of_inline_approval()
     {
         $kasubag = $this->createVerifier(2);

@@ -22,9 +22,9 @@ use PhpOffice\PhpWord\TemplateProcessor;
 class KgbPengurusanController extends Controller
 {
     private const VERIFICATION_STAGES = [
-        'operator' => 14,
-        'kasubag_umum' => 2,
-        'kepala_kantor' => 1,
+        'operator' => 1,
+        'kasubag_umum' => 14,
+        'kepala_kantor' => 2,
     ];
 
     public function __construct()
@@ -47,7 +47,9 @@ class KgbPengurusanController extends Controller
                 ->orderBy('created_at', 'desc')
                 ->get();
 
-            $riwayat = collect([]);
+            $riwayat = KgbPengurusan::with(['pegawai', 'diprosesOleh'])
+                ->orderBy('created_at', 'desc')
+                ->get();
 
             $stats = [
                 'total_ongoing' => $onGoing->count(),
@@ -59,18 +61,15 @@ class KgbPengurusanController extends Controller
             ];
         } else {
             $onGoing = collect([]);
-            $riwayat = KgbPengurusan::selesai()
-                ->where('pegawai_id', $pegawaiUser->id ?? 0)
+            $riwayat = KgbPengurusan::where('pegawai_id', $pegawaiUser->id ?? 0)
                 ->with(['pegawai', 'diprosesOleh'])
-                ->orderBy('tanggal_selesai', 'desc')
-                ->limit(20)
+                ->orderBy('created_at', 'desc')
                 ->get();
 
             $stats = [
-                'total_ongoing' => 0,
-                'total_selesai' => $riwayat->count(),
-                'total_pegawai' => 1,
-                'total_bulan_ini' => 0,
+                'total_ongoing' => $riwayat->where('status', '!=', 'selesai')->count(),
+                'total_selesai' => $riwayat->where('status', 'selesai')->count(),
+                'total_pengajuan' => $riwayat->count(),
             ];
         }
 
